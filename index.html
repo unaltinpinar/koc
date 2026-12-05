@@ -388,7 +388,7 @@ function konuIstatistik(oturumlar) {
       if (o.tur === 'konu') {
         const k = al(b.ders, b.konu);
         k.soru += b.soru; k.d += b.d; k.y += b.y; k.b += b.b; k.oturum++;
-        if (o.sure) { k.sure += o.sure; k.sureSoru += b.soru; }
+        if (o.sure && sureDurum(o) === 'tamam') { k.sure += o.sure; k.sureSoru += b.soru; }
         if (!k.son || o.tarih > k.son) k.son = o.tarih;
       } else if (b.konular) {
         for (const [konu, n] of Object.entries(b.konular)) {
@@ -410,7 +410,7 @@ function konuIstatistik(oturumlar) {
 function dersHizi(oturumlar) {
   const m = {};
   for (const o of oturumlar) {
-    if (o.tur !== 'konu' || !o.sure) continue;
+    if (o.tur !== 'konu' || !o.sure || sureDurum(o) !== 'tamam') continue;
     const b = o.bolumler[0];
     const x = (m[b.ders] = m[b.ders] || { ders: b.ders, soru: 0, sure: 0, d: 0, y: 0, b: 0 });
     x.soru += b.soru; x.sure += o.sure; x.d += b.d; x.y += b.y; x.b += b.b;
@@ -664,7 +664,29 @@ function aiPaket(kod, oz, hedef) {
 }
 const AI_ISTEM = 'Sen, LGS hazırlık sürecinde öğretmene yardım eden bir analiz asistanısın. Aşağıdaki JSON, bir öğrencinin (yalnızca kodla anılır) çalışma ve deneme özetidir. Tüm sayılar kodla hesaplanmıştır; yeniden hesaplama yapma, verilen sayıları kullan.\n\nKurallar:\n- Bir konu veya örüntü hakkında yorum yapmak için en az 3 kayıt ve 10 soru verisi olmalı; yoksa "yeterli veri yok" yaz.\n- Her bulgu için hangi veriye dayandığını (alan adı ve değer) belirt.\n- Tanı koyma; kişilik veya psikolojik yorum yapma. Yalnızca çalışma verisinden yorum yap.\n- "veri_yeterli" false ise genel bir uyarı ver ve kesin hüküm kurma.\n- "konu_trendi" son 2 haftayı önceki 3 haftayla karşılaştırır; fark_puan yüzde puandır. durum "yetersiz" ise o konu için gelişme veya gerileme yorumu yapma. Gerileme veya yükselişi, varsa baskin_neden alanlarındaki değişimle birlikte değerlendir; nedeni kesinmiş gibi söyleme, öğretmenin görüşmede sorabileceği bir soru olarak öner.\n- Yanıtı yalnızca şu JSON biçiminde ver:\n{"genel":"…","bulgular":[{"baslik":"…","kanit":"…","oneri":"…"}],"gorusme_sorulari":["…","…","…"],"ogrenciye_mesaj_taslagi":"…"}\n\nÖğrenci verisi:\n';
 
+/* ---------- Süre denetimi ve kayıt zamanı ---------- */
+const SURE_SN = { tur: 15, mat: 25, fen: 20, ink: 12, din: 10, ing: 10 }; // soru başına en az saniye (yumuşak sınır)
+function sureEsik(bolumler) { // dakika cinsinden beklenen alt sınır
+  let sn = 0;
+  for (const b of bolumler || []) sn += (Number(b && b.soru) || 0) * (SURE_SN[b && b.ders] || 10);
+  return sn / 60;
+}
+function sureDurum(o) { // 'tamam' | 'yok' | 'kisa'
+  if (!o || !Array.isArray(o.bolumler)) return 'tamam';
+  if (o.sure == null) return o.tur === 'deneme' && o.hizli ? 'tamam' : 'yok';
+  return o.sure < sureEsik(o.bolumler) ? 'kisa' : 'tamam';
+}
+function sureUyariMetni(o) {
+  const soru = o.bolumler.reduce((a, b) => a + b.soru, 0);
+  return 'Girdiğin süre çok kısa görünüyor:\n' + soru + ' soru · ' + o.sure + ' dk\n(Bu soru sayısı için en az yaklaşık ' + Math.ceil(sureEsik(o.bolumler)) + ' dk beklenir.)\n\nTamam: yine de kaydet' + (o.tur === 'konu' ? ' (hız hesabına katılmaz)' : '') + '\nİptal: süreyi düzelt';
+}
+function kayitZamani(o) { // kimlik, kaydın oluşturulduğu anı içerir (uid): ilk 8 karakter, 36'lık tabanda ms
+  const m = o && typeof o.id === 'string' && /^[a-z0-9]{8}/.test(o.id) ? parseInt(o.id.slice(0, 8), 36) : NaN;
+  return m > 1577836800000 && m < 4102444800000 ? m : null;
+}
+
 const api = {
+  SURE_SN, sureEsik, sureDurum, sureUyariMetni, kayitZamani,
   KONU_SURUM, HAFTA_BASLANGIC, DERSLER, KONULAR, NEDEN_Y, NEDEN_B, AI_ISTEM,
   net, r2, fmt, uid, bugun, tarihGecerli, tarihTR, farkGun, gunEkle, haftaBasi, kisalt, isInt,
   dersBul, nedenListesi, nedenAd, oturumDogrula, temizOturum, tanimDogrula, konuSayilari,
@@ -1018,7 +1040,7 @@ function sorularKarti(oz, hedefQ) {
 /* ---------- Konu bazlı durum: sıralanabilir, konuya tıklayınca nedenler ---------- */
 function konuKarti(oz, durum, degisti) {
   const kap = h('div');
-  const st = { gorunum: 'konu', k: 'basari', yon: 1 };
+  const st = { gorunum: 'konu', k: 'basari', yon: 1, aralik: '14', limit: 50, grupla: true, dersAcik: {}, gunAcik: {}, detayTum: {}, odak: null };
   const tum = LGS.kayitSatirlari(oz.oturumlar).map(r => ({ ...r, basari: r.soru ? r.d / r.soru : null }));
   const sec = h('select', { 'aria-label': 'Derse göre süz' }, h('option', { value: '', text: 'Tüm dersler' }), D.map(d => h('option', { value: d.id, text: d.ad })));
   const kontrol = h('div', { class: 'toolbar' });
@@ -1057,44 +1079,92 @@ function konuKarti(oz, durum, degisti) {
 
   function detay(k) {
     const kayit = tum.filter(r => r.ders === k.ders && r.konu === k.konu).sort((a, b) => (a.tarih < b.tarih ? 1 : a.tarih > b.tarih ? -1 : 0));
+    const dKey = k.ders + '|' + k.konu, tumu = !!st.detayTum[dKey];
     return h('div', null, h('strong', { text: dm(k.ders) + ' · ' + k.konu + ' — gün gün kayıtlar ve nedenler' }),
-      h('ul', { class: 'liste', style: 'margin-top:8px' }, kayit.map(r => h('li', null,
+      h('ul', { class: 'liste', style: 'margin-top:8px' }, (tumu ? kayit : kayit.slice(0, 10)).map(r => h('li', null,
         h('div', null, h('strong', { text: kisaTarih(r.tarih) + ' ' + gunAdi(r.tarih) }),
           h('span', { class: 'hint', text: ' · ' + (r.tur === 'deneme' ? 'Deneme: ' + r.ad : 'Konu çalışması') + ' · ' + r.soru + ' soru · ' + r.d + ' D, ' + r.y + ' Y, ' + r.b + ' B' })),
-        nedenChips(r.hatalar)))));
+        nedenChips(r.hatalar)))),
+      kayit.length > 10 ? h('button', { class: 'btn kucuk', type: 'button', 'data-odak': 'detay', style: 'margin-top:8px',
+        text: tumu ? 'Yalnızca son 10 kaydı göster' : 'Tümünü göster (' + kayit.length + ' kayıt)',
+        onClick: () => { st.detayTum[dKey] = !tumu; st.odak = 'detay'; ciz(); } }) : null);
   }
 
+  const grupSatiri = (anahtar, acik, metin, yaz) => h('tr', { class: 'grup' }, h('td', { colspan: 9, style: 'background:var(--soft);padding:0;border-top:2px solid var(--line)' },
+    h('button', { type: 'button', 'aria-expanded': String(acik), 'data-odak': anahtar,
+      style: 'font:inherit;font-weight:700;color:inherit;background:none;border:none;cursor:pointer;width:100%;text-align:left;padding:8px 10px;min-height:36px',
+      onClick: () => { st.odak = anahtar; yaz(!acik); ciz(); } }, (acik ? '▾ ' : '▸ ') + metin)));
+  const gunSatiri = r => h('tr', { class: (r.soru < 10 ? 'az ' : '') + (secili(r) ? 'sec' : '') },
+    h('td', { text: kisaTarih(r.tarih) + ' ' + gunAdi(r.tarih) }), h('td', { text: dm(r.ders) }), konuBtn(r, r.tur === 'deneme' ? '(deneme)' : ''),
+    h('td', { class: 'sayi', text: String(r.soru) }), h('td', { class: 'sayi', text: String(r.d) }), h('td', { class: 'sayi', text: String(r.y) }), h('td', { class: 'sayi', text: String(r.b) }),
+    basariHucre(r), h('td', null, nedenChips(r.hatalar)));
+  const konuSatirlari = k => [
+    h('tr', { class: (k.soru < 10 ? 'az ' : '') + (secili(k) ? 'sec' : '') },
+      h('td', { text: dm(k.ders) }), konuBtn(k), h('td', { class: 'sayi', text: String(k.soru) }),
+      h('td', { class: 'sayi', text: String(k.d) }), h('td', { class: 'sayi', text: String(k.y) }), h('td', { class: 'sayi', text: String(k.b) }),
+      basariHucre(k), h('td', { class: 'sayi', text: k.hiz == null ? '–' : LGS.fmt(k.hiz, 1) }), h('td', { text: k.son ? kisaTarih(k.son) : '' })),
+    secili(k) ? h('tr', { class: 'detay' }, h('td', { colspan: 9 }, detay(k))) : null
+  ];
+  const topla = rows => { const soru = rows.reduce((a, r) => a + r.soru, 0), d = rows.reduce((a, r) => a + r.d, 0); return { soru, basari: soru ? d / soru : null }; };
+
   function ciz() {
-    const gun = st.gorunum === 'gun';
-    const gec = (g) => () => { st.gorunum = g; st.k = g === 'konu' ? 'basari' : 'tarih'; st.yon = g === 'konu' ? 1 : -1; ciz(); };
-    kontrol.replaceChildren(
+    const gun = st.gorunum === 'gun', odak = st.odak; st.odak = null;
+    const gec = (g) => () => { st.gorunum = g; st.k = g === 'konu' ? 'basari' : 'tarih'; st.yon = g === 'konu' ? 1 : -1; st.limit = 50; ciz(); };
+    const aralik = h('select', { 'aria-label': 'Tarih aralığı', onChange: e => { st.aralik = e.target.value; st.limit = 50; ciz(); } },
+      [['14', 'Son 14 gün'], ['30', 'Son 30 gün'], ['tum', 'Tümü']].map(([v, t]) => h('option', { value: v, text: t })));
+    aralik.value = st.aralik;
+    kontrol.replaceChildren(...[
       h('div', { class: 'toggle', style: 'margin-bottom:0' },
         h('button', { type: 'button', 'aria-pressed': String(!gun), text: 'Konu bazlı', onClick: gec('konu') }),
         h('button', { type: 'button', 'aria-pressed': String(gun), text: 'Gün bazlı', onClick: gec('gun') })),
       sec,
-      durum.sec ? h('button', { class: 'btn kucuk', type: 'button', text: 'Konu seçimini kaldır', onClick: () => { durum.sec = null; ciz(); degisti(); } }) : null);
+      gun ? aralik : h('label', null, h('input', { type: 'checkbox', checked: st.grupla || null, onChange: e => { st.grupla = e.target.checked; ciz(); } }), ' Derse göre grupla'),
+      durum.sec ? h('button', { class: 'btn kucuk', type: 'button', text: 'Konu seçimini kaldır', onClick: () => { durum.sec = null; ciz(); degisti(); } }) : null].filter(Boolean));
     govde.replaceChildren();
     let liste = gun ? tum.filter(r => r.soru > 0 && (!sec.value || r.ders === sec.value)) : oz.konular.filter(k => k.soru > 0 && (!sec.value || k.ders === sec.value));
-    if (!liste.length) { govde.append(h('p', { class: 'bos', text: 'Bu seçim için konu verisi yok.' })); return; }
-    liste = sirala(liste);
+    if (gun && st.aralik !== 'tum') { const bas = LGS.gunEkle(oz.ref, -(Number(st.aralik) - 1)); liste = liste.filter(r => r.tarih >= bas); }
+    if (!liste.length) { govde.append(h('p', { class: 'bos', text: gun && st.aralik !== 'tum' ? 'Bu tarih aralığında kayıt yok. Aralığı genişletebilirsin.' : 'Bu seçim için konu verisi yok.' })); return; }
     if (gun) {
       const cols = [['tarih', 'Tarih'], ['ders', 'Ders'], ['konu', 'Konu'], ['soru', 'Soru', 1], ['d', 'D', 1], ['y', 'Y', 1], ['b', 'B', 1], ['basari', 'Başarı'], [null, 'Nedenler']];
-      govde.append(h('div', { class: 'tablo-kap' }, h('table', null, baslik(cols), h('tbody', null, liste.map(r => h('tr', { class: (r.soru < 10 ? 'az ' : '') + (secili(r) ? 'sec' : '') },
-        h('td', { text: kisaTarih(r.tarih) + ' ' + gunAdi(r.tarih) }), h('td', { text: dm(r.ders) }), konuBtn(r, r.tur === 'deneme' ? '(deneme)' : ''),
-        h('td', { class: 'sayi', text: String(r.soru) }), h('td', { class: 'sayi', text: String(r.d) }), h('td', { class: 'sayi', text: String(r.y) }), h('td', { class: 'sayi', text: String(r.b) }),
-        basariHucre(r), h('td', null, nedenChips(r.hatalar))))))));
+      const gunler = new Map();
+      for (const r of liste) { if (!gunler.has(r.tarih)) gunler.set(r.tarih, []); gunler.get(r.tarih).push(r); }
+      const yeniden = [...gunler.keys()].sort().reverse();
+      const sonUc = new Set(yeniden.slice(0, 3));
+      const sira = st.k === 'tarih' && st.yon > 0 ? yeniden.slice().reverse() : yeniden;
+      const satirlar = []; let sayac = 0, gosterilen = 0;
+      for (const t of sira) {
+        if (sayac >= st.limit) break;
+        const rows = sirala(gunler.get(t)), ozt = topla(rows);
+        const acik = st.gunAcik[t] !== undefined ? st.gunAcik[t] : (sonUc.has(t) || rows.some(secili));
+        satirlar.push(grupSatiri('gun:' + t, acik, kisaTarih(t) + ' ' + gunAdi(t) + ' · ' + rows.length + ' konu · ' + ozt.soru + ' soru · ' + yuzde(ozt.basari), a => { st.gunAcik[t] = a; }));
+        if (acik) rows.forEach(r => satirlar.push(gunSatiri(r)));
+        sayac += rows.length; gosterilen++;
+      }
+      govde.append(h('div', { class: 'tablo-kap' }, h('table', null, baslik(cols), h('tbody', null, satirlar))));
+      const kalan = sira.length - gosterilen;
+      if (kalan > 0) govde.append(h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn kucuk', type: 'button', 'data-odak': 'daha', text: 'Daha fazla göster (' + kalan + ' gün daha)', onClick: () => { st.limit += 50; st.odak = 'daha'; ciz(); } })));
+      govde.append(h('small', { class: 'hint', text: gosterilen + ' / ' + sira.length + ' gün gösteriliyor. Gün başlığına tıklayınca o günün konuları açılır veya kapanır. Başlıklarla sıralama gün içindeki satırları sıralar; "Tarih" başlığı gün sırasını çevirir.' }));
     } else {
       const cols = [['ders', 'Ders'], ['konu', 'Konu'], ['soru', 'Soru', 1], ['d', 'D', 1], ['y', 'Y', 1], ['b', 'B', 1], ['basari', 'Başarı'], ['hiz', 'Soru/dk', 1], ['son', 'Son']];
-      govde.append(h('div', { class: 'tablo-kap' }, h('table', null, baslik(cols), h('tbody', null, liste.flatMap(k => [
-        h('tr', { class: (k.soru < 10 ? 'az ' : '') + (secili(k) ? 'sec' : '') },
-          h('td', { text: dm(k.ders) }), konuBtn(k), h('td', { class: 'sayi', text: String(k.soru) }),
-          h('td', { class: 'sayi', text: String(k.d) }), h('td', { class: 'sayi', text: String(k.y) }), h('td', { class: 'sayi', text: String(k.b) }),
-          basariHucre(k), h('td', { class: 'sayi', text: k.hiz == null ? '–' : LGS.fmt(k.hiz, 1) }), h('td', { text: k.son ? kisaTarih(k.son) : '' })),
-        secili(k) ? h('tr', { class: 'detay' }, h('td', { colspan: 9 }, detay(k))) : null
-      ])))));
+      let satirlar;
+      if (!st.grupla) satirlar = sirala(liste).flatMap(konuSatirlari);
+      else {
+        satirlar = [];
+        for (const d of D) {
+          const ks = liste.filter(k => k.ders === d.id);
+          if (!ks.length) continue;
+          const ozd = topla(ks), zayif = ks.filter(k => k.soru >= 10 && k.basari < 0.5).length;
+          const acik = st.dersAcik[d.id] !== undefined ? st.dersAcik[d.id] : (zayif > 0 || !!sec.value || (!!durum.sec && durum.sec.ders === d.id));
+          satirlar.push(grupSatiri('ders:' + d.id, acik, d.ad + ' · ' + ks.length + ' konu · ' + ozd.soru + ' soru · ' + yuzde(ozd.basari) + (zayif ? ' · ' + zayif + ' zayıf konu' : ''), a => { st.dersAcik[d.id] = a; }));
+          if (acik) sirala(ks).forEach(k => konuSatirlari(k).forEach(x => x && satirlar.push(x)));
+        }
+      }
+      govde.append(h('div', { class: 'tablo-kap' }, h('table', null, baslik(cols), h('tbody', null, satirlar))));
+      if (st.grupla) govde.append(h('small', { class: 'hint', text: 'Zayıf konusu olan dersler (en az 10 soruda %50 altı) açık gelir. Derse tıklayınca açılır veya kapanır; sıralama ders içinde geçerlidir. Tüm konuları tek listede sıralamak için "Derse göre grupla" kutusunu kapat.' }));
     }
+    if (odak) { const el = kap.querySelector('[data-odak="' + odak + '"]'); if (el) el.focus(); }
   }
-  sec.addEventListener('change', ciz);
+  sec.addEventListener('change', () => { st.limit = 50; ciz(); });
   kap.append(kontrol, h('small', { class: 'hint', text: 'Başlıklara tıklayarak sırala. Bir konuya tıklayınca yalnızca o konunun gün gün kayıtları ve hata/boş nedenleri açılır. 10 sorudan az veri olan konular soluk gösterilir, sonuç çıkarmak için yetersizdir.' }), govde);
   ciz();
   return { el: kart('Konu bazlı durum', kap), yenile: ciz };
@@ -1182,7 +1252,7 @@ function ozet(root, oz, hedef) {
     root.append(kart('Çözüm hızı (konu çalışmaları)', tablo(['Ders', 'Soru', 'Soru/dk', 'Yanlış oranı', 'Doğru soru/dk'],
       oz.hiz.map(x => h('tr', null, h('td', { text: dm(x.ders) }), h('td', { class: 'sayi', text: String(x.soru) }), h('td', { class: 'sayi', text: LGS.fmt(x.hiz, 1) }),
         h('td', { class: 'sayi', text: yuzde(x.y / x.soru) }), h('td', { class: 'sayi', text: LGS.fmt(x.hiz * x.d / x.soru, 1) })))),
-      h('small', { class: 'hint', text: 'Yanlış oranı = yanlış ÷ çözülen soru. Doğru soru/dk = hız × doğru oranı; hızlanırken yanlış oranı artıyorsa bu değer düşer, yani hız gerçek verime dönüşmüyordur.' })));
+      h('small', { class: 'hint', text: 'Yanlış oranı = yanlış ÷ çözülen soru. Doğru soru/dk = hız × doğru oranı; hızlanırken yanlış oranı artıyorsa bu değer düşer, yani hız gerçek verime dönüşmüyordur.' + (oz.oturumlar.some(x => x.tur === 'konu' && LGS.sureDurum(x) !== 'tamam') ? ' Süresi eksik veya kısa görünen ' + oz.oturumlar.filter(x => x.tur === 'konu' && LGS.sureDurum(x) !== 'tamam').length + ' konu kaydı bu tabloya ve hız hesaplarına katılmadı.' : '') })));
   }
   root.append(kart('Haftalık soru dağılımı (derslere göre)', haftaDersGrafik(oz.haftalarDers),
     h('div', { class: 'lejant' }, D.map(d => h('span', { class: 'lej' }, h('i', { style: 'background:' + DERS_RENK[d.id] }), d.ad))),
@@ -1835,6 +1905,11 @@ function etkTemiz(m) {
   }
   return c;
 }
+function szTemiz(m) {
+  const c = {};
+  if (m && typeof m === 'object') for (const [id, v] of Object.entries(m)) if (/^[a-z0-9]{6,40}$/.test(id) && Number(v) > 0) c[id] = Number(v);
+  return c;
+}
 function temizK(j) {
   j = j || {};
   const og = {};
@@ -1845,6 +1920,7 @@ function temizK(j) {
       oturumlar: (Array.isArray(v.oturumlar) ? v.oturumlar : []).map(o => LGS.temizOturum(o, FAR)).filter(Boolean),
       hedef: hedefTemiz(v.hedef),
       etk: etkTemiz(v.etk),
+      sz: szTemiz(v.sz),
       notlar: (Array.isArray(v.notlar) ? v.notlar : []).filter(n => n && typeof n.metin === 'string').map(n => ({
         id: LGS.kisalt(String(n.id), 40) || LGS.uid(), tarih: LGS.tarihGecerli(n.tarih) ? n.tarih : LGS.bugun(),
         tur: n.tur === 'ai' ? 'ai' : 'not', metin: LGS.kisalt(n.metin, 4000) }))
@@ -1862,7 +1938,7 @@ let esitleniyor = false, sonHata = '', sonSenkron = 0;
 let yeniPinler = null;        /* yalnızca bu oturumda, bir kez gösterilir */
 const kaydet = () => UI.save(KEY, K);
 const ogr = kod => K.ogrenciler[kod];
-const ogrBos = () => ({ etiket: '', oturumlar: [], hedef: null, etk: {}, notlar: [] });
+const ogrBos = () => ({ etiket: '', oturumlar: [], hedef: null, etk: {}, sz: {}, notlar: [] });
 const sSor = (islem, ek) => Sunucu.cagri({ islem, anahtar, ...ek });
 async function esitle(tam, sessiz) {
   let degisti = !sessiz;
@@ -1881,6 +1957,8 @@ async function esitle(tam, sessiz) {
       const o = ogr(kod);
       const onceki = o.oturumlar.length;
       o.oturumlar = o.oturumlar.filter(x => x.id !== r.id);
+      o.sz = o.sz || {};
+      if (r.silindi) delete o.sz[r.id]; else if (Number(r.sunucu) > 0) o.sz[r.id] = Number(r.sunucu);
       if (!r.silindi) { const t = LGS.temizOturum(r.o, FAR); if (t) { o.oturumlar.push(t); if (o.oturumlar.length > onceki) yeni++; } }
     }
     for (const [kod, hd] of Object.entries(j.hedefler || {})) { const hh = hedefTemiz(hd); if (hh && ogr(kod.toUpperCase())) ogr(kod.toUpperCase()).hedef = hh; }
@@ -1974,6 +2052,8 @@ function gelenGorunumu() {
       h('div', { style: 'flex:1 1 300px;min-width:0' },
         h('div', null, h('strong', { text: ad(x.kod) }), h('span', { text: ' · ' + baslik })),
         h('div', { class: 'hint', text: LGS.tarihTR(o.tarih) + ' · ' + ds.d + 'D ' + ds.y + 'Y ' + ds.b + 'B · net ' + LGS.fmt(LGS.net(ds.d, ds.y)) + (o.sure ? ' · ' + o.sure + ' dk' : '') }),
+        girisMetni(x.kod, o) ? h('div', { class: 'hint', text: girisMetni(x.kod, o) }) : null,
+        sureMetni(o) ? h('div', { class: 'hint', style: 'color:var(--or-ink);font-weight:600', text: sureMetni(o) }) : null,
         mesajlar.map(m => h('div', { style: 'margin-top:6px;white-space:pre-wrap' }, h('span', { class: 'etiket', text: m[0] }), ' ' + m[1]))),
       x.yeni
         ? h('button', { class: 'btn kucuk birincil', type: 'button', text: 'Gördüm ✓', 'aria-label': ad(x.kod) + ' kaydını gördüm olarak işaretle', onClick: () => gordumIsaretle([{ kod: x.kod, id: o.id }]) })
@@ -2037,7 +2117,7 @@ function denemeEkleKarti(kod) {
     h('p', { class: 'hint', text: hizli ? 'Yalnızca nete ve soru sayısına yansır; konu ve hata nedeni analizine yansımaz.' : 'Yanlış ve boş soru numaralarını virgülle yaz. Hiç yanlış/boş yoksa alanı boş bırak; o derste doğru sayısı tam kabul edilir. Konu analizi için deneme tanımı seç.' }),
     hizli ? null : field('Deneme tanımı', tanimSec),
     h('div', { class: 'grid2' }, field('Deneme adı', girdi(KD, 'ad', { type: 'text', maxlength: 80 })), field('Tarih', girdi(KD, 'tarih', { type: 'date', max: LGS.bugun() }))),
-    field('Toplam süre (dk, ops.)', girdi(KD, 'sure', { type: 'number', min: 1, max: 600, step: 1 })),
+    field(hizli ? 'Toplam süre (dk, ops.)' : 'Toplam süre (dk, zorunlu)', girdi(KD, 'sure', { type: 'number', min: 1, max: 600, step: 1 })),
     D.map(d => { const x = KD.ders[d.id]; return h('div', { class: 'dersk' }, h('h3', { text: d.ad + ' · ' + d.soru + ' soru' }),
       hizli ? h('div', { class: 'grid2' }, field('Doğru', sayiG(x, 'd', d.soru)), field('Yanlış', sayiG(x, 'y', d.soru)))
         : h('div', { class: 'grid2' }, field('Yanlış soru numaraları', metinG(x, 'yn')), field('Boş soru numaraları', metinG(x, 'bn')))); }),
@@ -2051,6 +2131,7 @@ function denemeEkleKarti(kod) {
     if (!KD.ad.trim()) hs.push('Deneme adı girilmeli');
     const sureN = KD.sure === '' ? null : tamSayi(KD.sure);
     if (Number.isNaN(sureN)) hs.push('Süre tam sayı (dakika) olmalı');
+    else if (sureN == null && !hizli) hs.push('Toplam süre (dakika) girilmeli');
     for (const d of D) {
       const x = KD.ders[d.id];
       let dd, yy, bb;
@@ -2075,7 +2156,7 @@ function denemeEkleKarti(kod) {
     if (ayni && !confirm('Benzer bir deneme zaten kayıtlı:\n' + ayni.ad + ' · ' + LGS.tarihTR(ayni.tarih) + '\n\nYine de eklensin mi?')) return;
     const net = LGS.denemeListesi([c])[0].net;
     const dokum = c.bolumler.map(x => LGS.dersBul(x.ders).ad + ': ' + x.d + 'D ' + x.y + 'Y ' + x.b + 'B').join('\n');
-    if (!confirm(ad(kod) + ' için eklenecek:\n' + c.ad + ' · ' + LGS.tarihTR(c.tarih) + ' · net ' + LGS.fmt(net) + '\n\n' + dokum)) return;
+    if (!confirm(ad(kod) + ' için eklenecek:\n' + c.ad + ' · ' + LGS.tarihTR(c.tarih) + ' · net ' + LGS.fmt(net) + '\n\n' + dokum + (LGS.sureDurum(c) === 'kisa' ? '\n\nUyarı: süre (' + c.sure + ' dk) çok kısa görünüyor.' : ''))) return;
     kdGonderiliyor = true;
     try {
       const j = await sSor('o-deneme-ekle', { kod, oturum: c });
@@ -2095,6 +2176,63 @@ function denemeEkleKarti(kod) {
         try { await sSor('o-deneme-sil', { kod, id: x.id }); o.oturumlar = o.oturumlar.filter(y => y.id !== x.id); kaydet(); ciz(); }
         catch (err) { UI.toast('Silinemedi: ' + err.message); }
       } }))))) : null);
+}
+
+/* ---------- Giriş saatleri ve süre denetimi ---------- */
+const yerelGun = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+function girisZamani(kod, o) { // z: öğrencinin kaydı oluşturduğu an (kimlikten), sz: sunucuya ulaştığı an
+  const z = LGS.kayitZamani(o), sz = (ogr(kod).sz || {})[o.id] || null;
+  return { z, sz, t: z || sz };
+}
+function girisMetni(kod, o) {
+  if (o.ekleyen === 'ogretmen') return null;
+  const g = girisZamani(kod, o);
+  if (!g.t) return null;
+  let m = 'Girildi ' + zamanTR(g.t) + (g.z ? '' : ' (sunucuya ulaştığı an)');
+  const gec = LGS.farkGun(yerelGun(g.t), o.tarih);
+  if (gec >= 1) m += ' · ' + gec + ' gün sonra girildi';
+  if (g.z && g.sz && g.z > g.sz + 10 * 60000) m += ' · ⚠ cihaz saati ileride görünüyor';
+  else if (g.z && g.sz && g.sz - g.z > 3600000) m += ' · çevrimdışı girilmiş, sunucuya ' + zamanTR(g.sz) + ' ulaştı';
+  return m;
+}
+function sureMetni(o) {
+  const d = LGS.sureDurum(o), hiz = o.tur === 'konu' ? ' · hız hesabına katılmaz' : '';
+  if (d === 'yok') return 'Süre girilmemiş' + hiz;
+  if (d === 'kisa') return '⚠ Süre kısa görünüyor (' + o.bolumler.reduce((a, b) => a + b.soru, 0) + ' soru / ' + o.sure + ' dk)' + hiz;
+  return null;
+}
+function girisKarti(kod) {
+  const o = ogr(kod);
+  const liste = o.oturumlar.filter(x => x.ekleyen !== 'ogretmen').map(x => ({ o: x, g: girisZamani(kod, x) })).filter(x => x.g.t).sort((a, b) => b.g.t - a.g.t);
+  if (!liste.length) return Panel.kart('Giriş saatleri', h('p', { class: 'bos', text: 'Zamanı bilinen öğrenci kaydı yok.' }));
+  const saat = new Array(24).fill(0);
+  let sonradan = 0, gece = 0, sureSorun = 0;
+  for (const x of liste) {
+    const s = new Date(x.g.t).getHours(); saat[s]++;
+    if (s >= 23 || s < 6) gece++;
+    if (LGS.farkGun(yerelGun(x.g.t), x.o.tarih) >= 1) sonradan++;
+    if (LGS.sureDurum(x.o) !== 'tamam') sureSorun++;
+  }
+  const zs = liste.map(x => x.g.t).sort((a, b) => a - b), toplu = new Set(); // 10 dakika içinde 5+ kayıt
+  for (let i = 0; i < zs.length; i++) { let j = i; while (j + 1 < zs.length && zs[j + 1] - zs[i] <= 600000) j++; if (j - i + 1 >= 5) for (let q = i; q <= j; q++) toplu.add(q); }
+  const enCok = Math.max(...saat), enSaat = saat.indexOf(enCok);
+  const kutu = (n, et) => h('div', { style: 'flex:1 1 150px;background:var(--soft);border-radius:10px;padding:8px 12px' }, h('b', { style: 'font-size:20px', text: String(n) }), h('div', { class: 'hint', text: et }));
+  const baslik = x => x.tur === 'deneme' ? 'Deneme · ' + x.ad : LGS.dersBul(x.bolumler[0].ders).ad + ' · ' + x.bolumler[0].konu;
+  return Panel.kart('Giriş saatleri · ' + liste.length + ' kayıt',
+    h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px' },
+      kutu(sonradan, 'Çalışma gününden sonra girilen'), kutu(gece, 'Gece girilen (23:00–05:59)'), kutu(toplu.size, '10 dk içinde 5+ kayıt (toplu giriş)'), kutu(sureSorun, 'Süresi eksik veya kısa')),
+    h('div', { role: 'img', 'aria-label': 'Kayıtların girildiği saatler. En yoğun saat ' + String(enSaat).padStart(2, '0') + ':00, ' + enCok + ' kayıt. Gece girilen kayıt: ' + gece,
+      style: 'display:flex;align-items:flex-end;gap:2px;height:72px' },
+      saat.map((n, s) => h('div', { title: String(s).padStart(2, '0') + ':00 · ' + n + ' kayıt',
+        style: 'flex:1;min-height:1px;height:' + (enCok ? Math.max(n ? 4 : 0, 100 * n / enCok) : 0) + '%;background:' + (s >= 23 || s < 6 ? 'var(--or)' : 'var(--blue)') + ';border-radius:3px 3px 0 0' }))),
+    h('div', { style: 'display:flex;gap:2px' }, saat.map((_, s) => h('span', { class: 'hint', style: 'flex:1;text-align:center;font-size:10px', text: s % 3 === 0 ? String(s) : '' }))),
+    h('small', { class: 'hint', text: 'Saat dilimi bu bilgisayarındır. Turuncu çubuklar gece girişleridir. Saat, öğrencinin cihazındaki saate göre kayıt anıdır; cihaz saati yanlışsa uyarı çıkar.' }),
+    h('h3', { text: 'Son girişler' }),
+    h('ul', { class: 'liste' }, liste.slice(0, 10).map(x => h('li', null, h('div', { style: 'flex:1 1 300px;min-width:0' },
+      h('strong', { text: baslik(x.o) }),
+      h('div', { class: 'hint', text: LGS.tarihTR(x.o.tarih) + ' · ' + girisMetni(kod, x.o) }),
+      sureMetni(x.o) ? h('div', { class: 'hint', style: 'color:var(--or-ink);font-weight:600', text: sureMetni(x.o) }) : null)))),
+    h('small', { class: 'hint', text: 'Sunucuya ulaşma saati, yalnızca bu cihaza sonradan inen kayıtlar için görünür. Kayıt saatleri her kayıt için hemen görünür.' }));
 }
 
 /* ---------- Öğrenci ayrıntısı ---------- */
@@ -2152,6 +2290,7 @@ function ogrenciGorunumu() {
     } }))));
 
   kok.append(denemeEkleKarti(kod));
+  kok.append(girisKarti(kod));
 
   /* Özet paneli */
   const panel = h('div');
